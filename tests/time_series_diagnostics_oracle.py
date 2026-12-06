@@ -659,6 +659,46 @@ def check_against_r(rout):
     check(all(np.isnan(v) for v in ours),
           "our acf of a constant series is all-NaN (C9)")
 
+    # C9, THE PACF SIDE: the pacf's lag 0 is 1.0 and every OTHER lag is NaN.
+    #
+    # **THE ASYMMETRY IS CORRECT, AND IT IS WORTH PINNING.** The acf's lag 0
+    # is an ESTIMATE (sum(c*c)/sum(c*c)) and is 0/0 for a constant series, so
+    # it is NaN. The pacf's lag 0 is the Levinson-Durbin recursion's SEED,
+    # which is 1.0 by construction of the algorithm and does not depend on
+    # the data at all -- so it stays 1.0 while every lag BEYOND it inherits
+    # the NaN.
+    #
+    # MEASURED against R: R's `pacf(rep(1,20))` returns NaN for lags 1..3
+    # (R has no lag-0 entry in `pacf` at all), so this module's lags 1..3
+    # are NaN too.
+    #
+    # **statsmodels GIVES A THIRD ANSWER FOR THE SAME DEGENERATE INPUT**:
+    # `[1, 0, 0, 0]`, because its `yule_walker` path returns ZEROS rather
+    # than propagating the NaN. This module follows R -- the reference for
+    # C4 -- and propagates the undefinedness. A module that returned zeros
+    # here would be reporting "no partial autocorrelation" for a series
+    # whose partial autocorrelation is UNDEFINED, and the caller could not
+    # tell the two apart.
+    ours_p = pacf_biased(np.ones(20), 3)
+    check(ours_p[0] == 1.0,
+          "our pacf's lag 0 is EXACTLY 1.0 even for a constant series (C9)",
+          "got %r" % ours_p[0])
+    check(all(np.isnan(v) for v in ours_p[1:]),
+          "every pacf lag BEYOND 0 is NaN for a constant series (C9)")
+
+    # And the three answers are recorded, so a future session does not
+    # "fix" the module to match the wrong one.
+    try:
+        from statsmodels.tsa.stattools import pacf as sm_pacf
+        sm_const = sm_pacf(np.ones(20), nlags=3, method="yw")
+        check(sm_const[0] == 1.0 and all(v == 0.0 for v in sm_const[1:]),
+              "statsmodels gives a THIRD answer for the constant series "
+              "([1, 0, 0, 0]) -- we follow R's NaN (C9)",
+              "statsmodels=%s" % list(np.round(sm_const, 6)))
+    except Exception as exc:
+        check(False, "statsmodels gives a THIRD answer for the constant series",
+              str(exc))
+
 
 def check_against_statsmodels():
     print("\n== statsmodels 0.15.0 cross-check (C1, C4, C5, C6) ==")
