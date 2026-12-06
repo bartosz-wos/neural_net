@@ -14,23 +14,6 @@ After completing an item, move it to the "Done" section.
 # re-measure by CONTENT before taking it, and do not trust a number typed
 # here.
 #
-# - **MULTIPLE-COMPARISON CORRECTION.** `grep -rinE 'bonferroni|holm|benjamini|
-#   hochberg|false.discovery.rate|familywise|multiplicity|adjusted.?p' include/
-#   tests/ --include=*.h --include=*.cpp --include=*.py` -> **1 hit, a FALSE
-#   POSITIVE**: `layers/generative/flow_matching.h:14` cites "Lipman, Chen,
-#   **Benjamini**, Nickel..." (the AUTHOR of the flow-matching paper). **ZERO
-#   IMPLEMENTATION.** The repo now ships FIVE families that each produce a
-#   p-value -- `utils/survival.h` (log-rank), `utils/contingency.h`
-#   (chi-square, G-test, McNemar, Fisher), `utils/conformal.h`,
-#   `utils/correlation_tests.h` (Pearson, Spearman, Kendall) -- and NOTHING
-#   corrects for running many of them at once. Bonferroni, Holm-Bonferroni
-#   and Benjamini-Hochberg are model-free and compose with all of them.
-#   This is the cheapest possible next feature and the most obviously
-#   load-bearing. (The Benjamini-Hochberg step-UP procedure's exact
-#   behaviour on TIED p-values is the kind of thing that must be MEASURED
-#   against a reference, not recalled -- the same lesson as the Fisher tie
-#   tolerance.)
-#
 # - **A BOOTSTRAP CONFIDENCE-INTERVAL ESTIMATOR.** `grep -rinE 'bootstrap'
 #   include/` -> 5 hits, ALL false positives for this purpose:
 #   `optimizers/prodigy.h` ("initial bootstrap" = a threshold warmup),
@@ -1538,6 +1521,54 @@ After completing an item, move it to the "Done" section.
   **THE CITATIONS ARE ALL PRE-arXiv, SO NO arXiv ID IS ASSERTED.** Kaplan & Meier (JASA 1958), Nelson (Ann. Math. Statist. 1972), Cox (JRSS-B 1972), Efron (JASA 1977), Harrell, Lee & Mark (Statistics in Medicine 1996), Mantel (Cancer 1966). The reference implementation used for the cross-check is **lifelines 0.30.3**, a MAINTAINED implementation.
 
 ## Done
+
+- **THE MULTIPLE-COMPARISON CORRECTION SHIPPED: Bonferroni, Holm, Hochberg, Benjamini-Hochberg and Benjamini-Yekutieli — the layer that sits ON TOP of the repo's FIVE p-value-producing families, which until now NOTHING corrected for running many of them at once** (2026-12-06). `include/nn/utils/multiple_comparison.{h,cpp}`, **642/642** in `test_multiple_comparison`, oracle **148/148**, oracle-mutation **12 total / 12 CAUGHT / 0 SURVIVED / 0 MUT-BROKEN** (the oracle's own sensitivity was MEASURED, not narrated — it was green on its first run, which proves nothing), C++ mutation **17 total / 16 CAUGHT / 0 SURVIVED / 0 BROKEN / 0 CRASHED / 0 NOOP / 0 ANCHOR + 1 declared-inert** (with an INVERTED verdict), ASan+UBSan CLEAN, **294 suite invocations (293 before this work) with ZERO new failures** -- the only failing suite, `test_neural_ode`, was re-measured IDENTICALLY (47 passed / 1 failed, the same `ODERNN dense1.W grad vs FD (line 561)`) against the pre-work baseline, and it is the long-standing entry in `NOT_FIXED.md`. The `## Ideas` list keeps its other two bullets (the bootstrap CI estimator and the autocorrelation diagnostic); this session popped the multiple-comparison correction, whose oracle and plan were already written by the PRIOR session (uncommitted, and the plan was the queue's own entry).
+
+  **THE GAP, MEASURED NOT ASSUMED.** `grep -rinE 'bonferroni|holm|benjamini|hochberg|familywise|multiplicity|adjusted.?p' include/ tests/` -> **ONE hit, and it is a FALSE POSITIVE**: `layers/generative/flow_matching.h:14` cites "Lipman, Chen, **Benjamini**, Nickel..." — the AUTHOR of the flow-matching paper. **ZERO IMPLEMENTATION** in a repo that now ships FIVE families each producing a p-value (`utils/survival.h` log-rank, `utils/contingency.h` chi-square/G/McNemar/Fisher, `utils/conformal.h`, `utils/correlation_tests.h` Pearson/Spearman/Kendall) and NOT ONE correction across a family. The module is model-free, in the same shape as its shipped neighbours: no `Layer`, no `Model`, no randomness, no optimizer.
+
+  --------------------------------------------------------------------------
+  **THE FINDING OF THE SESSION, AND IT WAS FOUND BY A MONTE CARLO AND NOT BY ARITHMETIC: THE HOCHBERG THRESHOLD IS `alpha/(m-k+1)`, NOT `(m-k+1)*alpha/m`.**
+
+  Hochberg's step-UP is the step-UP DUAL of Holm: the same critical values, but instead of STOPPING at the first failure (Holm) it takes the LAST rank that passes and rejects everything below it. A first transcription used the reciprocal arrangement -- a plausible-looking formula that is **NOT FWER-valid**:
+
+  |     m | the `(m-k+1)*alpha/m` rule | the `alpha/(m-k+1)` rule | alpha |
+  |------|--------------------------|------------------------|-------|
+  |     2 | 0.09706 | 0.04997 | 0.05 |
+  |     5 | 0.22808 | 0.04952 | 0.05 |
+  |    10 | **0.39985** | **0.04835** | 0.05 |
+  |    20 | 0.64189 | 0.04813 | 0.05 |
+  |    50 | **0.92364** | 0.04952 | 0.05 |
+
+  **The wrong rule's FWER is 8x alpha at m=10 and 18x at m=50.** The reason is structural: with that threshold the SMALLEST p-value faces the LOOSEST threshold `alpha`, so the rejection probability is `P(p_(1) <= alpha) = 1-(1-alpha)^m` -- 0.40 at m=10. The valid rule faces the smallest p-value with `alpha/m`, giving `1-(1-alpha/m)^m -> alpha`.
+
+  **THE ORACLE WAS THE BUGGY SIDE, NOT R.** R's `p.adjust("hochberg")` agrees with the valid rule on **2010 of 2010** (fixture, alpha) pairs and with the invalid rule on only 698 of 2010 -- **the MONTE CARLO is what separated them**, and neither the arithmetic nor the two references did. The valid rule is also at least as powerful as Holm, as it must be: 0 of 1206 cases where the step-up dual rejects fewer.
+
+  --------------------------------------------------------------------------
+  **THE OTHER CONVENTIONS, ALL MEASURED AGAINST R 4.5.3 AND statsmodels 0.15.0**
+
+  - **C3. THE STEP-UP TAKES THE LAST PASSING RANK, AND A HYPOTHESIS WHOSE OWN THRESHOLD IT FAILED IS STILL REJECTED.** On the BH fixture `[0.001, 0.03, 0.03, 0.9]` the ranks satisfying their OWN threshold are 1 and 3 -- rank 2 (0.03) fails its own 0.025 -- and the step-up takes the LAST one, `k* = 3`, and rejects ranks 1, 2 and 3. Taking the FIRST passing rank instead gives ONE rejection, and the suite pins the difference. **EACH PROCEDURE NEEDS ITS OWN FIXTURE, AND THE C3 FIXTURE DISCRIMINATES THEM**: BH's thresholds are `k*alpha/m` and Hochberg's are `alpha/(n-k+1)`, so BH rejects 3 on the BH fixture while Hochberg rejects 1 there -- and a fixture carrying one procedure's claim to another procedure is a TEST BUG, not an implementation bug (MEASURED against R).
+  - **C4. A TIE GROUP IS REJECTED AS A UNIT, FOR EVERY METHOD.** The adjusted p-value is EQUAL for every member of a tie group (0 violations over 122 fixtures), so the rejection decision can never SPLIT a tie group.
+  - **C5. THE FAMILY SIZE MAY EXCEIVE THE NUMBER OF p-VALUES** -- the screening workflow, where 10000 features were tested and the top 10 reported. The BY harmonic constant `c(n)` runs over the FULL family size and not over the observed count, and using the observed count is INVISIBLE on every fixture whose family size equals it.
+  - **C6. A NaN p-VALUE IS DROPPED, AND IT CHANGES THE FAMILY SIZE.** R's `n = length(p)` default argument is evaluated lazily, AFTER the NA rows are removed, so the family size defaults to the count of the SURVIVING p-values. MEASURED on `[0.01, NaN, 0.5, 0.02]`: R's Holm gives `[0.03, NaN, 0.5, 0.04]`, the `n = 3` answer, NOT the `n = 4` one. A NaN p-value is not an error here -- it is an UNDEFINED test, and this repo already produces NaN p-values deliberately (`utils/correlation_tests.h` returns NaN for `n == 2` and for a constant sample).
+  - **C8. THE REJECTION DECISION IS `adjusted_p <= alpha`, FOR ALL FIVE METHODS** -- so the module computes the adjusted p-value ONCE and compares it to alpha, and there is exactly ONE source of truth. MEASURED: the adjusted-p-value comparison agrees with the LITERAL threshold form of each procedure on 512 of 512 (Holm, BH) and 2010 of 2010 (Hochberg) fixture/alpha pairs.
+  - **C9. WHAT DIVERGES FROM R, AND WHY IT IS RIGHT TO DIVERGE.** R accepts a p-value outside `[0, 1]` silently. **This module THROWS**, because an out-of-range p-value is a caller error rather than a statistical question -- and because that is this repo's convention (`utils/contingency.h` throws "the statistic must not be negative"). **A NaN p-value is NOT out of range**: it is dropped, it comes back as NaN, and it does not throw.
+
+  --------------------------------------------------------------------------
+  **THE ORACLE'S OWN SENSITIVITY WAS MEASURED, NOT NARRATED — AND IT WAS THE MISSING PIECE**
+
+  The prior session's oracle printed "148 passed, 0 failed" on its first successful execution, and **a green oracle on its first run proves NOTHING about its own sensitivity**. So `tests/multiple_comparison_mutate_oracle.py` was written FIRST: twelve mutations that break the oracle's model in the way a plausible IMPLEMENTATION might break it (the Holm multiplier off by one, the BY constant dropped, the BY constant over the observed count, the NaN not dropped, the family size counting the NaN, the step-up taking the FIRST passing rank, the RECIPROCAL-ARRANGEMENT Hochberg threshold, the missing clip, the ignored family size, the Hochberg direction swapped, the tie-group equality broken). **ALL TWELVE CAUGHT, 0 SURVIVED, 0 MUT-BROKEN.**
+
+  --------------------------------------------------------------------------
+  **ONE MUTATION IS PROVABLY INERT, AND THE INERTNESS IS MEASURED BY ITS OWN PROBE**
+
+  The "the sort is UNSTABLE" mutation SURVIVES, and **a survivor must never be silently dropped**: an unexplained survivor is indistinguishable from a real coverage gap, and a one-off "inert" verdict is a claim that DECAYS. Within a tie group the multiplier is MONOTONE in the rank, so the extremum over the group sits at ONE END of it and every member carries the SAME adjusted p-value; the output is then scattered back to the caller's positions, so permuting the group changes nothing. **MEASURED over 20000 random tie-heavy families: the stable and the unstable sort give a BIT-IDENTICAL output, worst relative difference 0.** So `tests/test_inert_multiple_comparison.cpp` re-derives the inertness INDEPENDENTLY -- checking BOTH the premise (the library's own tie-group equality) and the conclusion (an independent re-implementation under both sorts) -- and the harness scores the mutation with the INVERTED verdict: it passes while the mutation is inert and FAILS when it starts to matter.
+
+  --------------------------------------------------------------------------
+  **THE TWO SUITE FAILURES WERE BOTH TEST BUGS, AND R SETTLED BOTH**
+
+  The first run of the C++ suite reported 2 failures, and **in BOTH CASES THE IMPLEMENTATION WAS RIGHT AND THE TEST'S EXPECTATION WAS WRONG** -- the "the test is not automatically right" row of the TDD skill, and the repo's own `NOT_FIXED.md` records that this class has bitten this repo dozens of times. (1) The suite asserted that Hochberg rejects 3 on the BH fixture; R gives 1 there, because the two procedures have DIFFERENT thresholds (see C3 above), and the suite now carries a Hochberg-specific fixture that does discriminate. (2) The suite asserted the `n = 4` Holm answer is not 0.04; R gives `[0.04, 0.06, 1]` at `n = 4` against `[0.03, 0.04, 0.5]` at `n = 3` -- the constant in the assertion was backwards. **THE PINNED NUMBERS ARE TRANSFERRED, NOT HAND-TRANSCRIBED**: the oracle emits them and `tests/splice_multiple_comparison_fixture.py` splices them between two marker lines, because a pinned number only transfers across an IDENTICAL fixture (this repo has already paid for that lesson once, in `tests/test_sinkhorn.cpp`).
+
+  **THE SUITE CARRIES AN INDEPENDENT REFERENCE, WRITTEN THE OPPOSITE WAY ROUND**: the library computes each rank's adjusted p-value by a RUNNING EXTREMUM (one left-to-right pass for Holm, one right-to-left pass for the step-ups), and the reference computes the same quantities by an EXPLICIT SCAN over the ranks it needs, with no running state at all -- and its rejection sets come from the LITERAL threshold forms of the procedures, not from the adjusted p-values. Two implementations that share a running-state bug agree with each other; two that reach the answer by different routes do not.
 
 - **THE CONTINGENCY STATISTICS SHIPPED: Cohen's kappa (with unweighted / linear / quadratic disagreement weights), the Matthews correlation coefficient, Pearson's chi-square test of independence, the G-test (the likelihood-ratio sibling), McNemar's test for paired binary outcomes, and Fisher's exact test for a 2x2 table — plus the GENERAL chi-square survival function all three table tests need, which this repo has never shipped** (2026-11-20). `include/nn/utils/contingency.{h,cpp}`, **201/201** in `test_contingency`, oracle **99/99**, oracle-mutation **21 total / 19 CAUGHT / 0 SURVIVED / 0 MUT-BROKEN / 0 harness-defect + 2 INERT-OK** (with an inverted verdict), C++ mutation **21 total / 19 CAUGHT / 0 SURVIVED / 0 BROKEN / 0 CRASHED / 0 NOOP / 0 ANCHOR + 2 declared-inert** (with an inverted verdict), ASan+UBSan CLEAN, **288 suite invocations (287 before this work) with ZERO new failures** -- the only failing suite, `test_neural_ode`, was re-measured IDENTICALLY (47 passed / 1 failed, the same `ODERNN dense1.W grad vs FD (line 561)`) against the pre-work baseline, and it is the long-standing entry in `NOT_FIXED.md`. **THE `## Ideas` LIST WAS DRAINED a THIRTIETH TIME** -- every bullet was marked `[DONE]` -- so the session fell back to the queue's own documented method (a verified-absent concept sweep), and the pick was made by the PRIOR session (the oracle and the plan are commit `b8ee5e2`); this session finished the C++ implementation, verified it end to end, and shipped it.
 
