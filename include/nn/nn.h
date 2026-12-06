@@ -102,6 +102,7 @@
 #include "utils/rank_correlation.h"
 #include "utils/correlation_tests.h"
 #include "utils/multiple_comparison.h"
+#include "utils/time_series_diagnostics.h"
 #include "utils/isotonic_regression.h"
 #include "utils/edit_distance.h"
 #include "utils/dtw.h"
