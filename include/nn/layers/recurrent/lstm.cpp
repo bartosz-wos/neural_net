@@ -156,6 +156,11 @@ Tensor LSTM::backward(const Tensor& grad_output, double /* learning_rate */) {
         for (int h = 0; h < hidden_size; ++h)
             grad_h[i][h] = grad_output[i][h];
 
+    // dL/dc flowing back from step t+1 through its forget gate. It must outlive
+    // the loop body: it is the path that carries gradient across time steps.
+    Tensor grad_c(N, hidden_size);
+    grad_c.fill(0.0);
+
     // Backward through time: t = L-1 ... 0
     for (int t = seq_len - 1; t >= 0; --t) {
         // FIX: Create zero-copy views into cached state buffers.
@@ -215,10 +220,8 @@ Tensor LSTM::backward(const Tensor& grad_output, double /* learning_rate */) {
             for (int h = 0; h < hidden_size; ++h)
                 d_tanh_c[i][h] = 1.0 - tanh_c[i][h] * tanh_c[i][h];
 
-        // dL/dc_t: comes from h_t (via o_t * tanh) and from next cell (c_{t+1} via forget gate).
-        // We accumulate it here; the contribution from the next cell's forget gate is added
-        // at the end of this BPTT step when we propagate grad_c backward.
-        Tensor grad_c(N, hidden_size);
+        // dL/dc_t: grad_c already holds the part from c_{t+1}; the part from h_t
+        // (via o_t * tanh) is added below.
 
         // First, compute grad from h_t: dL/dh_t = grad_h (already)
         // dL/do_t = dL/dh_t * tanh(c_t)
@@ -249,12 +252,6 @@ Tensor LSTM::backward(const Tensor& grad_output, double /* learning_rate */) {
         for (int i = 0; i < N; ++i)
             for (int h = 0; h < hidden_size; ++h)
                 grad_f_pre[i][h] = grad_c[i][h] * c_prev_ptr[i * hidden_size + h];
-
-        // Now, we need to add contribution of c_t to next cell c_{t+1} via forget gate?
-        // Actually in BPTT for LSTM, we also need to propagate through the cell state chain.
-        // At time t, c_t influences c_{t+1} via f_{t+1}. We'll add that when we process t+1 (since we go backward).
-        // So we need to accumulate grad_c backward: when we move to t-1, we will add f_t * current_grad_c to grad_c_prev.
-        // Let's set that after computing grad_h for previous step.
 
         // Gradients w.r.t. gate pre-activations (before non-linearity):
         // dW_i, db_i accumulate: (d_i_pre)^T * h_x
