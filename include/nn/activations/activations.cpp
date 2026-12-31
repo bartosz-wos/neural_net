@@ -168,8 +168,9 @@ double GELU::derivative(double x) const {
     double tanh_sq = tanh_val * tanh_val;  // sech²(arg) = 1 - tanh²
     double cdf = 0.5 * (1.0 + tanh_val);
     double pdf = 0.5 * GELU_A * (1.0 - tanh_sq) * (1.0 + 3.0 * 0.044715 * x_clamped * x_clamped);
-    // FIX (Bug 8): use x_clamped instead of unclamped x in the x*pdf term
-    return cdf + x_clamped * pdf;
+    // Outside [-4, 4] the forward holds cdf constant, so the pdf term vanishes.
+    if (x < -4.0 || x > 4.0) return cdf;
+    return cdf + x * pdf;
 }
 
 Tensor Swish::operator()(const Tensor& t) const {

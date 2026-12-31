@@ -112,14 +112,14 @@ Tensor BatchNorm1D::backward(const Tensor& grad_output, double /* learning_rate 
         grad_gamma_[0][f] = g_g;
         grad_beta_[0][f] = g_b;
 
+        // In eval mode the running statistics are constants: no gradient flows
+        // to the input through the mean or the variance.
+        if (!training) g_var = g_mu = 0.0;
+
         // Now compute dL/dx for each sample using accumulated g_var and g_mu
         for (size_t b = 0; b < batch; ++b) {
             double x = last_x[b][f];
             double mu_f = last_mean[0][f];
-            double v = last_var[0][f];
-            v = std::max(v, eps);  // guard near-zero variance
-            double inv_std_f = 1.0 / std::sqrt(v + eps);
-
             double dz = grad_output[b][f] * gamma[0][f];
             // dL/dx = dz * inv_std + dvar * 2*(x-mu)/N + dmu/N
             grad_x[b][f] = dz * inv_std_f

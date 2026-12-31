@@ -94,6 +94,8 @@ Tensor GRU::forward_sequence(const Tensor& seq) {
     inputs_ = seq;
     hidden_states_ = Tensor(seq_len + 1, hidden_size_);
     hidden_states_.fill(0.0);
+    // The state may be carried over from an earlier call, so row 0 is not always 0.
+    for (size_t j = 0; j < hidden_size_; ++j) hidden_states_[0][j] = h_[0][j];
     h_prev_ = h_;
     for (size_t t = 0; t < seq_len; ++t) {
         Tensor x_row = seq.get_row(t);
@@ -126,6 +128,7 @@ Tensor GRU::backward(const Tensor& grad_output, double /* learning_rate */) {
     // --- Sequence mode (full BPTT) ---
     size_t seq_len = inputs_.rows;
     Tensor grad_h(1, h);
+    grad_h.fill(0.0);
     Tensor grad_input(seq_len, input_dim_);
     grad_input.fill(0.0);
 
@@ -144,11 +147,9 @@ Tensor GRU::backward(const Tensor& grad_output, double /* learning_rate */) {
         // Recompute gates for this timestep
         compute_gates(x_t, h_prev_t);
 
-        // Init grad_h from upstream (for last step = grad_output row t)
-        if (t == seq_len - 1) grad_h.fill(0.0);
-        if (t == seq_len - 1) {
-            grad_h = grad_output.get_row(t);
-        }
+        // forward_sequence() returns every hidden state, so each step receives
+        // its own output gradient on top of the one from step t+1.
+        for (size_t j = 0; j < h; ++j) grad_h[0][j] += grad_output[t][j];
 
         // Gate derivatives
         Tensor dz(1, h);
@@ -161,20 +162,27 @@ Tensor GRU::backward(const Tensor& grad_output, double /* learning_rate */) {
             dhc[0][j] = 1.0 - t_val * t_val;
         }
 
-        // dL/d(zr_pre) = [dL/dz*dz, dL/dr*dr] stacked
-        Tensor grad_zr(1, 2 * h);
-        for (size_t j = 0; j < h; ++j) {
-            double dl_dz = grad_h[0][j] * (hc_[0][j] - h_prev_t[0][j]);
-            double dl_dhc = grad_h[0][j] * z_[0][j];
-            double dl_dr = dl_dhc * dhc[0][j] * h_prev_t[0][j];
-            grad_zr[0][j]     = dl_dz * dz[0][j];
-            grad_zr[0][h + j] = dl_dr * dr[0][j];
-        }
-
         // grad_hc_pre = dL/dhc * dhc = grad_h * z * dhc  (1, h)
         Tensor grad_hc_pre(1, h);
         for (size_t j = 0; j < h; ++j)
             grad_hc_pre[0][j] = grad_h[0][j] * z_[0][j] * dhc[0][j];
+
+        // dL/d(r * h_prev) = grad_hc_pre * U_h^T, since hc_pre = (r * h_prev) * U_h
+        Tensor grad_rh(1, h);
+        for (size_t j = 0; j < h; ++j) {
+            double g = 0.0;
+            for (size_t k = 0; k < h; ++k) g += grad_hc_pre[0][k] * U_h_[j][k];
+            grad_rh[0][j] = g;
+        }
+
+        // dL/d(zr_pre) = [dL/dz*dz, dL/dr*dr] stacked
+        Tensor grad_zr(1, 2 * h);
+        for (size_t j = 0; j < h; ++j) {
+            double dl_dz = grad_h[0][j] * (hc_[0][j] - h_prev_t[0][j]);
+            double dl_dr = grad_rh[0][j] * h_prev_t[0][j];
+            grad_zr[0][j]     = dl_dz * dz[0][j];
+            grad_zr[0][h + j] = dl_dr * dr[0][j];
+        }
 
         // --- Parameter gradients ---
         // W_zr (input_dim, 2h): x_t^T * grad_zr
@@ -224,12 +232,8 @@ Tensor GRU::backward(const Tensor& grad_output, double /* learning_rate */) {
         }
 
         // 3. hc path: hadamard(grad_hc_pre * U_h^T, r)
-        for (size_t j = 0; j < h; ++j) {
-            double g = 0.0;
-            for (size_t k = 0; k < h; ++k)
-                g += grad_hc_pre[0][k] * U_h_[k][j];
-            grad_h_prev[0][j] += g * r_[0][j];
-        }
+        for (size_t j = 0; j < h; ++j)
+            grad_h_prev[0][j] += grad_rh[0][j] * r_[0][j];
 
         // grad_input for timestep t
         for (size_t j = 0; j < input_dim_; ++j) {

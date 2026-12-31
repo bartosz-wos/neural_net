@@ -18,7 +18,7 @@ public:
     Tensor backward(const Tensor& grad_output, double /* learning_rate */) override;
     void update_weights(double learning_rate) override;
     Tensor get_weights() const override { return gamma; }
-    Tensor get_gradients() const override { return gamma; }
+    Tensor get_gradients() const override { return grad_gamma_; }
     std::vector<Tensor*> parameters() override;
     std::vector<Tensor*> gradients() override;
     void zero_grad() override;
