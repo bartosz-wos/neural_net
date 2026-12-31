@@ -92,6 +92,9 @@ $(BUILD_DIR)/test_s4: $(LIB_OBJS) $(BUILD_DIR)/test_s4.o
 $(BUILD_DIR)/test_gradient_check: $(LIB_OBJS) $(BUILD_DIR)/test_gradient_check.o
 	$(CXX) $^ -o $@
 
+$(BUILD_DIR)/test_core_gradients: $(LIB_OBJS) $(BUILD_DIR)/test_core_gradients.o
+	$(CXX) $^ -o $@
+
 $(BUILD_DIR)/test_crate: $(LIB_OBJS) $(BUILD_DIR)/test_crate.o
 	$(CXX) $^ -o $@
 
@@ -1001,7 +1004,7 @@ $(BUILD_DIR)/test_suite: $(LIB_OBJS) $(BUILD_DIR)/test_suite.o
 
 tests: setup $(BUILD_DIR)/test_realnvp $(BUILD_DIR)/test_neural_spline_flow $(BUILD_DIR)/test_ddpm $(BUILD_DIR)/test_adabelief $(BUILD_DIR)/test_s4 \
 $(BUILD_DIR)/test_lion $(BUILD_DIR)/test_sophia $(BUILD_DIR)/test_sam \
-$(BUILD_DIR)/test_gradient_check \
+$(BUILD_DIR)/test_gradient_check $(BUILD_DIR)/test_core_gradients \
 $(BUILD_DIR)/test_randomized_smoothing $(BUILD_DIR)/test_rmsnorm $(BUILD_DIR)/test_spectral_norm $(BUILD_DIR)/test_dynamic_tanh $(BUILD_DIR)/test_layer_scale $(BUILD_DIR)/test_wgan_gp $(BUILD_DIR)/test_flash_attention $(BUILD_DIR)/test_flash_attention_v2 \
 $(BUILD_DIR)/test_vit $(BUILD_DIR)/test_distribution_losses $(BUILD_DIR)/test_self_supervised_losses $(BUILD_DIR)/test_mmd_loss $(BUILD_DIR)/test_contrastive_losses \
 $(BUILD_DIR)/test_weight_std $(BUILD_DIR)/test_crf $(BUILD_DIR)/test_gp $(BUILD_DIR)/test_jacobi_eig $(BUILD_DIR)/test_jacobi_inertness $(BUILD_DIR)/test_layer_instantiability $(BUILD_DIR)/test_pool_geometry $(BUILD_DIR)/test_conformal $(BUILD_DIR)/test_speculative_decoding $(BUILD_DIR)/test_ngram_lm $(BUILD_DIR)/test_bpe_tokenizer $(BUILD_DIR)/test_tokenizer $(BUILD_DIR)/test_pixelcnn_decode $(BUILD_DIR)/test_logit_processing $(BUILD_DIR)/test_siglip_loss $(BUILD_DIR)/test_ptq $(BUILD_DIR)/test_mup $(BUILD_DIR)/test_curriculum $(BUILD_DIR)/test_lr_multiplier $(BUILD_DIR)/test_hutchinson $(BUILD_DIR)/test_sinkhorn $(BUILD_DIR)/test_linear_algebra $(BUILD_DIR)/test_sample_quality $(BUILD_DIR)/test_survival $(BUILD_DIR)/test_contingency $(BUILD_DIR)/test_sliced_wasserstein $(BUILD_DIR)/test_off_policy_eval $(BUILD_DIR)/test_rank_correlation $(BUILD_DIR)/test_correlation_tests $(BUILD_DIR)/test_multiple_comparison $(BUILD_DIR)/test_time_series_diagnostics $(BUILD_DIR)/test_inert_multiple_comparison $(BUILD_DIR)/test_isotonic $(BUILD_DIR)/test_isotonic_differential $(BUILD_DIR)/test_edit_distance $(BUILD_DIR)/test_edit_distance_differential $(BUILD_DIR)/test_ordinal_regression $(BUILD_DIR)/test_quantile_regression $(BUILD_DIR)/test_kv_cache $(BUILD_DIR)/test_block_cached_decode $(BUILD_DIR)/test_transformer_block_backward $(BUILD_DIR)/test_stack_cached_decode $(BUILD_DIR)/test_dtw $(BUILD_DIR)/test_dtw_differential $(BUILD_DIR)/test_vae $(BUILD_DIR)/test_vae_grad $(BUILD_DIR)/test_galore_projection $(BUILD_DIR)/test_tta $(BUILD_DIR)/test_ortho_penalty $(BUILD_DIR)/test_metrics $(BUILD_DIR)/test_calibration_diagnostics $(BUILD_DIR)/test_ranking_metrics $(BUILD_DIR)/test_temperature_scaling $(BUILD_DIR)/test_knowledge_distillation $(BUILD_DIR)/test_adversarial $(BUILD_DIR)/test_vat $(BUILD_DIR)/test_vq_vae $(BUILD_DIR)/test_vqcodebook $(BUILD_DIR)/test_model_ema $(BUILD_DIR)/test_integrated_gradients $(BUILD_DIR)/test_shapley $(BUILD_DIR)/test_lime $(BUILD_DIR)/test_partial_dependence $(BUILD_DIR)/test_deeplift $(BUILD_DIR)/test_gradcam $(BUILD_DIR)/test_early_stopping $(BUILD_DIR)/test_training_history $(BUILD_DIR)/test_model_checkpoint $(BUILD_DIR)/test_dataloader $(BUILD_DIR)/test_cross_validation $(BUILD_DIR)/test_lightgbm_style $(BUILD_DIR)/test_label_smoothing $(BUILD_DIR)/test_clip_grad_norm $(BUILD_DIR)/test_mixup_cutmix $(BUILD_DIR)/test_elastic_net \
@@ -1048,6 +1051,7 @@ run_tests: tests
 	@echo "=== Running test_ddpm ==="; if ./$(BUILD_DIR)/test_ddpm; then :; else echo "test_ddpm" >> .run_tests_failed; fi
 	@echo "=== Running test_adabelief ==="; if ./$(BUILD_DIR)/test_adabelief; then :; else echo "test_adabelief" >> .run_tests_failed; fi
 	@echo "=== Running test_gradient_check ==="; if ./$(BUILD_DIR)/test_gradient_check; then :; else echo "test_gradient_check" >> .run_tests_failed; fi
+	@echo "=== Running test_core_gradients ==="; if ./$(BUILD_DIR)/test_core_gradients; then :; else echo "test_core_gradients" >> .run_tests_failed; fi
 	@echo "=== Running test_flash_attention ==="; if ./$(BUILD_DIR)/test_flash_attention; then :; else echo "test_flash_attention" >> .run_tests_failed; fi
 	@echo "=== Running test_rmsnorm ==="; if ./$(BUILD_DIR)/test_rmsnorm; then :; else echo "test_rmsnorm" >> .run_tests_failed; fi
 	@echo "=== Running test_spectral_norm ==="; if ./$(BUILD_DIR)/test_spectral_norm; then :; else echo "test_spectral_norm" >> .run_tests_failed; fi

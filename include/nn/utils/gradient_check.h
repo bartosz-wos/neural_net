@@ -3,7 +3,9 @@
 
 #include "../core/layer.h"
 #include "../core/model.h"
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <vector>
 #include <string>
@@ -47,23 +49,127 @@ static inline double mse_loss(const Tensor& output, const Tensor& target) {
 }
 
 // ------------------------------------------------------------------------
-// check_gradient
+// check_gradients -- the one routine the wrappers below share.
 //
-// Numerically verifies gradients for any Layer implementation.
+// The loss is L = sum(G * output), so dL/d(output) is exactly G, which is what
+// backward() is handed. Every parameter, and optionally the input, is compared
+// against a central difference of L.
 //
-// For each parameter in layer.parameters():
-//   1. Perturb by +epsilon, run forward, compute loss (L_plus)
-//   2. Perturb by -epsilon, run forward, compute loss (L_minus)
-//   3. Numerical gradient = (L_plus - L_minus) / (2*epsilon)
-//   4. Compare to analytical gradient from layer.backward(target_output_grad)
-//   5. Return false immediately if |rel_error| > tolerance
+// The analytical gradients are COPIED before anything is perturbed: gradients()
+// returns live pointers, and zero_grad() / backward() overwrite them.
 //
-// The caller provides `target_output_grad` — the gradient of the loss w.r.t.
-// the layer's forward output (i.e., what would flow backward into this layer).
-// For MSE loss with target t:  target_output_grad = 2 * (output - t) / N
+// zero_grad() runs before every forward because stateful layers (GRU) reset
+// their hidden state there.
 //
-// Returns true only if ALL parameter gradients pass.
+// The error is relative, floored at 1e-3 of the tensor's largest gradient so
+// that finite-difference noise on a near-zero element is not a failure. The
+// floor scales with the tensor, so a tensor of tiny gradients is still checked.
 // ------------------------------------------------------------------------
+struct GradCheckResult {
+    bool ok = true;
+    double worst_error = 0.0;
+    double max_numerical = 0.0;  // 0 means the check was vacuous
+    size_t checked = 0;
+    std::string message;         // location of the worst error, or a shape error
+};
+
+template<typename LayerType>
+GradCheckResult check_gradients(
+    LayerType& layer,
+    const Tensor& input,
+    const Tensor& grad_output,
+    bool check_input = true,
+    double epsilon = 1e-5,
+    double tolerance = 1e-5
+) {
+    GradCheckResult res;
+    auto fail = [&res](const std::string& why) {
+        res.ok = false;
+        res.message = why;
+        return res;
+    };
+    auto shape = [](const Tensor& t) {
+        return "(" + std::to_string(t.rows) + "," + std::to_string(t.cols) + ")";
+    };
+
+    Tensor x = input;
+    layer.zero_grad();
+    Tensor output = layer.forward(x);
+    if (output.rows != grad_output.rows || output.cols != grad_output.cols)
+        return fail("output is " + shape(output) + " but grad_output is " + shape(grad_output));
+    Tensor analytic_input = layer.backward(grad_output, 0.0);
+
+    std::vector<Tensor*> params = layer.parameters();
+    std::vector<Tensor> analytic;
+    for (Tensor* g : layer.gradients()) analytic.push_back(*g);
+    if (params.size() != analytic.size())
+        return fail(std::to_string(params.size()) + " parameters but " +
+                    std::to_string(analytic.size()) + " gradients");
+
+    auto loss = [&]() {
+        layer.zero_grad();
+        Tensor out = layer.forward(x);
+        double s = 0.0;
+        for (size_t i = 0; i < out.data.size(); ++i) s += grad_output.data[i] * out.data[i];
+        return s;
+    };
+
+    auto compare = [&](Tensor& values, const Tensor& grad, const std::string& label) {
+        if (values.rows != grad.rows || values.cols != grad.cols) {
+            fail(label + " is " + shape(values) + " but its gradient is " + shape(grad));
+            return false;
+        }
+        std::vector<double> numerical(values.data.size());
+        double largest = 0.0;
+        for (size_t i = 0; i < values.data.size(); ++i) {
+            const double orig = values.data[i];
+            values.data[i] = orig + epsilon;
+            const double plus = loss();
+            values.data[i] = orig - epsilon;
+            const double minus = loss();
+            values.data[i] = orig;
+            numerical[i] = (plus - minus) / (2.0 * epsilon);
+            largest = std::max(largest, std::abs(numerical[i]));
+        }
+        res.max_numerical = std::max(res.max_numerical, largest);
+        const double floor = std::max(1e-3 * largest, 1e-6);
+        for (size_t i = 0; i < numerical.size(); ++i) {
+            const double a = grad.data[i], n = numerical[i];
+            const double err = std::abs(a - n) / std::max({std::abs(a), std::abs(n), floor});
+            ++res.checked;
+            // Negated so that a NaN counts as a failure.
+            const bool good = err <= tolerance;
+            if (!good) res.ok = false;
+            if (!(err <= res.worst_error)) {
+                res.worst_error = err;
+                res.message = label + "[" + std::to_string(i / values.cols) + "][" +
+                              std::to_string(i % values.cols) + "] analytical=" +
+                              std::to_string(a) + " numerical=" + std::to_string(n);
+            }
+        }
+        return true;
+    };
+
+    for (size_t p = 0; p < params.size(); ++p)
+        if (!compare(*params[p], analytic[p], "param" + std::to_string(p))) return res;
+    if (check_input) compare(x, analytic_input, "input");
+    return res;
+}
+
+// ------------------------------------------------------------------------
+// Boolean wrappers over check_gradients(). They check the input gradient too,
+// and print the worst element on failure.
+//
+//   check_gradient, check_gradient_elementwise: grad_output is dL/d(output)
+//   check_gradient_mse: L = mean((output - target)^2)
+// ------------------------------------------------------------------------
+inline bool report_gradient_check(const GradCheckResult& r, double tolerance) {
+    if (!r.ok)
+        std::cerr << "  [FAIL] " << r.message << "  rel_err=" << r.worst_error
+                  << "  (tol=" << tolerance << ")" << std::endl;
+    return r.ok;
+}
+
 template<typename LayerType>
 bool check_gradient(
     LayerType& layer,
@@ -72,86 +178,10 @@ bool check_gradient(
     double epsilon = 1e-5,
     double tolerance = 1e-4
 ) {
-    // Run forward to populate last_input (needed for backward)
-    Tensor output = layer.forward(input);
-
-    // Zero any stale accumulated gradients
-    layer.zero_grad();
-
-    // Compute and store analytical gradients via backward
-    layer.backward(target_output_grad, 0.0);
-
-    // Loss function used for numerical gradient: L = sum(output) (scalar)
-    // This is a simple, generic loss whose gradient w.r.t. output is all-ones.
-    // For MSE, the caller should instead use check_gradient_mse().
-    auto compute_loss = [](const Tensor& out) -> double {
-        double s = 0.0;
-        for (size_t i = 0; i < out.data.size(); ++i) s += out.data[i];
-        return s;
-    };
-
-    auto params = layer.parameters();
-    auto grads  = layer.gradients();
-
-    for (size_t p = 0; p < params.size(); ++p) {
-        Tensor* param = params[p];
-        Tensor* grad  = grads[p];
-
-        if (param->rows == 0 || param->cols == 0) continue;
-
-        for (size_t r = 0; r < param->rows; ++r) {
-            for (size_t c = 0; c < param->cols; ++c) {
-                double orig = (*param)(r, c);
-
-                // L_plus: perturb positive
-                (*param)(r, c) = orig + epsilon;
-                layer.zero_grad();
-                layer.forward(input);
-                layer.backward(target_output_grad, 0.0);
-                double L_plus = compute_loss(layer.forward(input));
-
-                // L_minus: perturb negative
-                (*param)(r, c) = orig - epsilon;
-                layer.zero_grad();
-                layer.forward(input);
-                layer.backward(target_output_grad, 0.0);
-                double L_minus = compute_loss(layer.forward(input));
-
-                // Restore original value
-                (*param)(r, c) = orig;
-
-                // Numerical gradient via centered finite difference
-                double numerical = (L_plus - L_minus) / (2.0 * epsilon);
-                double analytical = (*grad)(r, c);
-
-                double rel_err = relative_error(analytical, numerical);
-                if (rel_err > tolerance) {
-                    std::cerr << "  [FAIL] " << param << "[" << r << "][" << c << "]  "
-                              << "analytical=" << analytical
-                              << "  numerical=" << numerical
-                              << "  rel_err=" << rel_err
-                              << "  (tol=" << tolerance << ")" << std::endl;
-                    return false;
-                }
-            }
-        }
-    }
-    return true;
+    return report_gradient_check(
+        check_gradients(layer, input, target_output_grad, true, epsilon, tolerance), tolerance);
 }
 
-// ------------------------------------------------------------------------
-// check_gradient_mse
-//
-// Convenience wrapper around check_gradient() that uses MSE loss:
-//   loss = mean((output - target)^2)
-//
-// Numerically verifies gradients by perturbing each parameter and comparing
-// the centered finite-difference gradient to the analytical gradient from
-// layer.backward(grad_loss_wrt_output), where:
-//   grad_loss_wrt_output = 2 * (output - target) / N
-//
-// Returns true only if ALL parameter gradients pass.
-// ------------------------------------------------------------------------
 template<typename LayerType>
 bool check_gradient_mse(
     LayerType& layer,
@@ -160,161 +190,27 @@ bool check_gradient_mse(
     double epsilon = 1e-5,
     double tolerance = 1e-4
 ) {
-    // Run forward to get output dimensions and populate last_input
+    layer.zero_grad();
     Tensor output = layer.forward(input);
-
-    size_t n = output.rows * output.cols;
-    if (n == 0) {
+    if (output.data.empty()) {
         std::cerr << "  [WARN] check_gradient_mse: layer produced empty output, skipping." << std::endl;
         return true;
     }
-
-    // Build grad_loss_wrt_output = 2 * (output - target) / N
     Tensor grad_loss(output.rows, output.cols);
-    for (size_t i = 0; i < output.data.size(); ++i) {
+    for (size_t i = 0; i < output.data.size(); ++i)
         grad_loss.data[i] = 2.0 * (output.data[i] - target.data[i])
-                             / static_cast<double>(n);
-    }
-
-    // Zero gradients, run backward to populate analytical gradients
-    layer.zero_grad();
-    layer.backward(grad_loss, 0.0);
-
-    // Numerical check using MSE loss
-    auto params = layer.parameters();
-    auto grads  = layer.gradients();
-
-    for (size_t p = 0; p < params.size(); ++p) {
-        Tensor* param = params[p];
-        Tensor* grad  = grads[p];
-
-        if (param->rows == 0 || param->cols == 0) continue;
-
-        for (size_t r = 0; r < param->rows; ++r) {
-            for (size_t c = 0; c < param->cols; ++c) {
-                double orig = (*param)(r, c);
-
-                // Perturb +epsilon: forward pass, compute MSE loss
-                (*param)(r, c) = orig + epsilon;
-                layer.zero_grad();
-                Tensor out_plus = layer.forward(input);
-                double L_plus = mse_loss(out_plus, target);
-
-                // Perturb -epsilon: forward pass, compute MSE loss
-                (*param)(r, c) = orig - epsilon;
-                layer.zero_grad();
-                Tensor out_minus = layer.forward(input);
-                double L_minus = mse_loss(out_minus, target);
-
-                // Restore
-                (*param)(r, c) = orig;
-
-                // Numerical gradient via centered finite difference
-                double numerical = (L_plus - L_minus) / (2.0 * epsilon);
-                double analytical = (*grad)(r, c);
-
-                double rel_err = relative_error(analytical, numerical);
-                if (rel_err > tolerance) {
-                    std::cerr << "  [FAIL] MSE " << param << "[" << r << "][" << c << "]  "
-                              << "analytical=" << analytical
-                              << "  numerical=" << numerical
-                              << "  rel_err=" << rel_err
-                              << "  (tol=" << tolerance << ")" << std::endl;
-                    return false;
-                }
-            }
-        }
-    }
-    return true;
+                             / static_cast<double>(output.data.size());
+    return check_gradient(layer, input, grad_loss, epsilon, tolerance);
 }
 
-// ------------------------------------------------------------------------
-// check_gradient_elementwise
-//
-// Per-element gradient checker that reports which specific parameter
-// element is failing the gradient check.
-//
-// Uses the provided `grad_output` directly as the gradient flowing into
-// the layer's output (from the loss or upstream layer).
-//
-// For each parameter element:
-//   - Numerical: centered finite difference on the loss (sum of grad_output * output)
-//   - Analytical: from layer.backward(grad_output)
-//
-// Returns true only if ALL parameter gradients pass.
-// On failure, prints the (row, col) indices and gradient values of the failing element.
-// ------------------------------------------------------------------------
-bool check_gradient_elementwise(
+inline bool check_gradient_elementwise(
     Layer& layer,
     const Tensor& input,
     const Tensor& grad_output,
     double epsilon = 1e-5,
     double tolerance = 1e-4
 ) {
-    // Forward pass to populate layer's internal state (last_input, etc.)
-    Tensor output = layer.forward(input);
-
-    // Loss: L = sum_j( grad_output[j] * output[j] )
-    // This is the standard "upstream gradient dotted with forward output" form.
-    // dL/doutput = grad_output  (already provided)
-    // dL/dinput  = grad_output @ weights  (computed by layer.backward)
-    auto compute_loss = [&grad_output](const Tensor& out) -> double {
-        double s = 0.0;
-        for (size_t i = 0; i < out.data.size(); ++i) s += grad_output.data[i] * out.data[i];
-        return s;
-    };
-
-    // Analytical gradients from a clean backward pass
-    layer.zero_grad();
-    layer.backward(grad_output, 0.0);
-
-    auto params = layer.parameters();
-    auto grads  = layer.gradients();
-
-    for (size_t p = 0; p < params.size(); ++p) {
-        Tensor* param = params[p];
-        Tensor* grad  = grads[p];
-
-        if (param->rows == 0 || param->cols == 0) continue;
-
-        for (size_t r = 0; r < param->rows; ++r) {
-            for (size_t c = 0; c < param->cols; ++c) {
-                double orig = (*param)(r, c);
-
-                // Perturb +epsilon
-                (*param)(r, c) = orig + epsilon;
-                layer.zero_grad();
-                layer.forward(input);  // repopulate last_input
-                layer.backward(grad_output, 0.0);
-                double L_plus = compute_loss(layer.forward(input));
-
-                // Perturb -epsilon
-                (*param)(r, c) = orig - epsilon;
-                layer.zero_grad();
-                layer.forward(input);
-                layer.backward(grad_output, 0.0);
-                double L_minus = compute_loss(layer.forward(input));
-
-                // Restore
-                (*param)(r, c) = orig;
-
-                // Numerical gradient
-                double numerical = (L_plus - L_minus) / (2.0 * epsilon);
-                double analytical = (*grad)(r, c);
-
-                double rel_err = relative_error(analytical, numerical);
-                if (rel_err > tolerance) {
-                    std::cerr << "  [FAIL] Element [" << r << "][" << c << "]  "
-                              << "analytical=" << analytical
-                              << "  numerical=" << numerical
-                              << "  rel_err=" << rel_err
-                              << "  (tol=" << tolerance << ")" << std::endl;
-                    return false;
-                }
-            }
-        }
-    }
-    return true;
+    return check_gradient(layer, input, grad_output, epsilon, tolerance);
 }
 
 // ============================================================================
@@ -348,7 +244,7 @@ struct GradientChecker {
     );
 };
 
-double GradientChecker::check_layer(
+inline double GradientChecker::check_layer(
     const Tensor& input,
     const Tensor& weights,
     std::function<Tensor(const Tensor&, const Tensor&)> forward_fn,
@@ -390,7 +286,7 @@ double GradientChecker::check_layer(
     return max_diff;
 }
 
-double GradientChecker::check_model(
+inline double GradientChecker::check_model(
     Model& model,
     const Tensor& X,
     const Tensor& y,
