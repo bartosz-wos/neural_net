@@ -154,8 +154,12 @@ static void check_activation(const std::string& name, F f) {
 // GRU's sequence mode is a separate entry point; expose it as forward().
 struct GruSequence {
     GRU gru;
+    Tensor prefix;  // if set, run first so that x starts from a non-zero state
     GruSequence(size_t in, size_t hidden) : gru(in, hidden) {}
-    Tensor forward(const Tensor& x) { return gru.forward_sequence(x); }
+    Tensor forward(const Tensor& x) {
+        if (prefix.rows > 0) gru.forward_sequence(prefix);
+        return gru.forward_sequence(x);
+    }
     Tensor backward(const Tensor& g, double lr) { return gru.backward(g, lr); }
     std::vector<Tensor*> parameters() { return gru.parameters(); }
     std::vector<Tensor*> gradients() { return gru.gradients(); }
@@ -212,6 +216,26 @@ static void test_layers() {
     { LSTM l(3, 4, 5); check_layer("LSTM", l, random_tensor(2, 15)); }
     { BiLSTM l(3, 4, 5); check_layer("BiLSTM", l, random_tensor(2, 15)); }
     { GruSequence l(3, 4); check_layer("GRU sequence", l, random_tensor(5, 3)); }
+    {   // Input only: parameter gradients are truncated at the carried state.
+        GruSequence l(3, 4);
+        for (Tensor* p : l.parameters()) randomize(*p);
+        l.prefix = random_tensor(3, 3);
+        Tensor x = random_tensor(5, 3), g = random_tensor(5, 4);
+        l.zero_grad();
+        l.forward(x);
+        Tensor analytic = l.backward(g, 0.0);
+        struct InputOnly {
+            GruSequence& l;
+            Tensor gx;
+            Tensor forward(const Tensor& in) { return l.forward(in); }
+            Tensor backward(const Tensor&, double) { return gx; }
+            std::vector<Tensor*> parameters() { return {}; }
+            std::vector<Tensor*> gradients() { return {}; }
+            void zero_grad() { l.zero_grad(); }
+        } probe{l, analytic};
+        GradCheckResult r = check_gradients(probe, x, g);
+        check("GRU sequence input gradient from a carried state", r.ok, r.ok ? "" : r.message);
+    }
 
     { MultiHeadAttention l(6, 2); check_layer("MultiHeadAttention", l, random_tensor(6, 4)); }
     { TransformerBlock l(6, 3); check_layer("TransformerBlock", l, random_tensor(6, 4)); }
